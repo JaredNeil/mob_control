@@ -2,6 +2,7 @@ package dev.zacru.mc.mobcontrol;
 
 import dev.zacru.mc.mobcontrol.network.MobAttackPayload;
 import dev.zacru.mc.mobcontrol.network.MobLookPayload;
+import dev.zacru.mc.mobcontrol.network.MobSecondaryActionPayload;
 import dev.zacru.mc.mobcontrol.network.PossessionSyncPayload;
 import dev.zacru.mc.mobcontrol.possession.PossessionManager;
 import net.fabricmc.api.ModInitializer;
@@ -27,11 +28,19 @@ public class MobControl implements ModInitializer {
         .register(MobAttackPayload.TYPE, MobAttackPayload.STREAM_CODEC);
     PayloadTypeRegistry.serverboundPlay()
         .register(MobLookPayload.TYPE, MobLookPayload.STREAM_CODEC);
+    PayloadTypeRegistry.serverboundPlay()
+        .register(MobSecondaryActionPayload.TYPE, MobSecondaryActionPayload.STREAM_CODEC);
 
     ServerPlayNetworking.registerGlobalReceiver(
         MobAttackPayload.TYPE,
         (payload, context) ->
             context.server().execute(() -> PossessionManager.handleAttack(context.player())));
+    ServerPlayNetworking.registerGlobalReceiver(
+        MobSecondaryActionPayload.TYPE,
+        (payload, context) ->
+            context
+                .server()
+                .execute(() -> PossessionManager.handleSecondaryAction(context.player())));
     ServerPlayNetworking.registerGlobalReceiver(
         MobLookPayload.TYPE,
         (payload, context) ->

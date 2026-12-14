@@ -20,6 +20,7 @@ import net.minecraft.world.entity.ai.goal.GoalSelector;
 import net.minecraft.world.entity.ai.goal.SwellGoal;
 import net.minecraft.world.entity.ai.goal.WrappedGoal;
 import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.entity.monster.spider.Spider;
 import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
@@ -41,6 +42,7 @@ public final class PossessionManager {
   private static final double CREEPER_TARGET_REACH = 24.0;
   // Matches vanilla MeleeAttackGoal / ZombieAttackGoal attack interval (20 ticks = 1.0s).
   private static final int ATTACK_COOLDOWN_TICKS = 20;
+  private static final int POUNCE_COOLDOWN_TICKS = 20;
 
   private record LookAngles(float yRot, float xRot) {}
 
@@ -48,12 +50,13 @@ public final class PossessionManager {
   private static final Map<UUID, ServerPlayer> MOB_TO_PLAYER = new ConcurrentHashMap<>();
   private static final Map<UUID, LookAngles> PLAYER_LOOK = new ConcurrentHashMap<>();
   private static final Map<UUID, Long> LAST_ATTACK_TICK = new ConcurrentHashMap<>();
+  private static final Map<UUID, Long> LAST_POUNCE_TICK = new ConcurrentHashMap<>();
 
   private PossessionManager() {}
 
   public static boolean canPossess(ServerPlayer player, Entity target) {
     return player.isSpectator()
-        && (target instanceof Zombie || target instanceof Creeper)
+        && (target instanceof Zombie || target instanceof Creeper || target instanceof Spider)
         && target.isAlive()
         && !isPossessed(target);
   }
@@ -104,6 +107,7 @@ public final class PossessionManager {
     Mob mob = PLAYER_TO_MOB.remove(player.getUUID());
     PLAYER_LOOK.remove(player.getUUID());
     LAST_ATTACK_TICK.remove(player.getUUID());
+    LAST_POUNCE_TICK.remove(player.getUUID());
     if (mob == null) {
       return;
     }
@@ -170,6 +174,10 @@ public final class PossessionManager {
     mob.setXRot(look.xRot());
 
     float attrSpeed = (float) mob.getAttributeValue(Attributes.MOVEMENT_SPEED);
+    if (mob instanceof Spider) {
+      attrSpeed *= input.sprint() ? 1.2f : 1.0f;
+    }
+
     float len = (float) Math.hypot(strafe, forward);
     if (len > 1.0f) {
       strafe /= len;
@@ -188,7 +196,8 @@ public final class PossessionManager {
       mob.setXxa(0.0f);
     }
 
-    mob.setJumping(input.jump());
+    // Spiders do not jump on command; they climb walls automatically via horizontal collision.
+    mob.setJumping(!(mob instanceof Spider) && input.jump());
     mob.setSprinting(false);
   }
 
@@ -264,6 +273,43 @@ public final class PossessionManager {
     }
   }
 
+  public static void handleSecondaryAction(ServerPlayer player) {
+    Mob mob = PLAYER_TO_MOB.get(player.getUUID());
+    if (mob == null || !player.isSpectator() || !mob.isAlive()) {
+      return;
+    }
+
+    if (mob instanceof Spider spider) {
+      handleSpiderPounce(player, spider);
+    }
+  }
+
+  private static void handleSpiderPounce(ServerPlayer player, Spider spider) {
+    if (!spider.onGround() || !(spider.level() instanceof ServerLevel serverLevel)) {
+      return;
+    }
+
+    long gameTime = serverLevel.getGameTime();
+    Long lastPounce = LAST_POUNCE_TICK.get(player.getUUID());
+    if (lastPounce != null && (gameTime - lastPounce) < POUNCE_COOLDOWN_TICKS) {
+      return;
+    }
+    LAST_POUNCE_TICK.put(player.getUUID(), gameTime);
+
+    // Matches vanilla LeapAtTargetGoal(spider, 0.4f) velocity along the Spider's horizontal look.
+    Vec3 currentVel = spider.getDeltaMovement();
+    Vec3 look = spider.getLookAngle();
+    Vec3 horizontal = new Vec3(look.x, 0.0, look.z);
+    if (horizontal.lengthSqr() > 1.0E-7) {
+      horizontal = horizontal.normalize().scale(0.4).add(currentVel.scale(0.2));
+    } else {
+      horizontal = Vec3.ZERO;
+    }
+
+    spider.setDeltaMovement(horizontal.x, 0.4, horizontal.z);
+    spider.needsSync = true;
+  }
+
   private static void handleCreeperMarkTarget(ServerPlayer player, Creeper creeper) {
     EntityHitResult hit =
         raycastEntity(
@@ -311,6 +357,7 @@ public final class PossessionManager {
     MOB_TO_PLAYER.clear();
     PLAYER_LOOK.clear();
     LAST_ATTACK_TICK.clear();
+    LAST_POUNCE_TICK.clear();
   }
 
   /**
