@@ -3,15 +3,15 @@
   "id": "mob_control",
   "version": "${version}",
   "name": "Mob Control",
-  "description": "This is an example description! Tell everyone what your mod is about!",
+  "description": "Mind control the mobs",
   "authors": [
-    "Me!"
+    "JaredNeil"
   ],
   "contact": {
-    "homepage": "https://fabricmc.net/",
-    "sources": "https://github.com/FabricMC/fabric-example-mod"
+    "homepage": "https://github.com/JaredNeil/mob_control",
+    "sources": "https://github.com/JaredNeil/mob_control"
   },
-  "license": "CC0-1.0",
+  "license": "None",
   "icon": "assets/mob_control/icon.png",
   "environment": "*",
   "entrypoints": {
