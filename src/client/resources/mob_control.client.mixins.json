@@ -3,7 +3,10 @@
   "package": "dev.zacru.mc.mobcontrol.client.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
-    "ExampleClientMixin"
+    "ClientEntityTurnMixin",
+    "ClientMobHeadTurnMixin",
+    "ExampleClientMixin",
+    "MinecraftClientMixin"
   ],
   "injectors": {
     "defaultRequire": 1
