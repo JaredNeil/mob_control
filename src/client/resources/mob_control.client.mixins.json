@@ -6,6 +6,7 @@
     "ClientEntityTurnMixin",
     "ClientMobHeadTurnMixin",
     "ExampleClientMixin",
+    "GameRendererMixin",
     "MinecraftClientMixin"
   ],
   "injectors": {

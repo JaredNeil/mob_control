@@ -4,7 +4,9 @@ import dev.zacru.mc.mobcontrol.network.PossessionSyncPayload;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -14,12 +16,18 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.ai.goal.GoalSelector;
+import net.minecraft.world.entity.ai.goal.SwellGoal;
+import net.minecraft.world.entity.ai.goal.WrappedGoal;
+import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -30,6 +38,7 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class PossessionManager {
   private static final double MELEE_REACH = 3.0;
+  private static final double CREEPER_TARGET_REACH = 24.0;
   // Matches vanilla MeleeAttackGoal / ZombieAttackGoal attack interval (20 ticks = 1.0s).
   private static final int ATTACK_COOLDOWN_TICKS = 20;
 
@@ -44,7 +53,7 @@ public final class PossessionManager {
 
   public static boolean canPossess(ServerPlayer player, Entity target) {
     return player.isSpectator()
-        && target instanceof Zombie
+        && (target instanceof Zombie || target instanceof Creeper)
         && target.isAlive()
         && !isPossessed(target);
   }
@@ -183,6 +192,43 @@ public final class PossessionManager {
     mob.setSprinting(false);
   }
 
+  /**
+   * Lets a possessed Creeper continue acquiring hostile targets and swelling/exploding
+   * autonomously via {@link SwellGoal} without letting movement/look goals hijack player control.
+   */
+  public static void tickCreeperAutoExplode(Creeper creeper, GoalSelector targetSelector) {
+    creeper.getSensing().tick();
+
+    LivingEntity currentTarget = creeper.getTarget();
+    if (currentTarget != null && (!currentTarget.isAlive() || currentTarget.isRemoved())) {
+      creeper.setTarget(null);
+      currentTarget = null;
+    }
+
+    // Preserve a player-marked target; otherwise let vanilla targetSelector acquire hostile targets.
+    if (currentTarget == null) {
+      if ((creeper.tickCount + creeper.getId()) % 2 == 0 || creeper.tickCount <= 1) {
+        targetSelector.tick();
+      } else {
+        targetSelector.tickRunningGoals(false);
+      }
+    }
+
+    for (WrappedGoal wrapped : creeper.getGoalSelector().getAvailableGoals()) {
+      if (wrapped.getGoal() instanceof SwellGoal) {
+        if (!wrapped.isRunning()) {
+          if (wrapped.canUse()) {
+            wrapped.start();
+          }
+        } else if (!wrapped.canContinueToUse()) {
+          wrapped.stop();
+        } else {
+          wrapped.tick();
+        }
+      }
+    }
+  }
+
   public static void handleAttack(ServerPlayer player) {
     Mob mob = PLAYER_TO_MOB.get(player.getUUID());
     if (mob == null || !player.isSpectator() || !mob.isAlive()) {
@@ -190,6 +236,11 @@ public final class PossessionManager {
     }
 
     if (!(mob.level() instanceof ServerLevel serverLevel)) {
+      return;
+    }
+
+    if (mob instanceof Creeper creeper) {
+      handleCreeperMarkTarget(player, creeper);
       return;
     }
 
@@ -202,23 +253,57 @@ public final class PossessionManager {
 
     mob.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
 
-    Vec3 eyePos = mob.getEyePosition();
-    Vec3 lookVec = mob.getLookAngle();
-    Vec3 endPos = eyePos.add(lookVec.scale(MELEE_REACH));
-    AABB searchBox = mob.getBoundingBox().expandTowards(lookVec.scale(MELEE_REACH)).inflate(1.0);
-
     EntityHitResult hit =
-        ProjectileUtil.getEntityHitResult(
+        raycastEntity(
             mob,
-            eyePos,
-            endPos,
-            searchBox,
-            target -> target != mob && target.isPickable() && target.isAlive() && !target.isSpectator(),
-            MELEE_REACH * MELEE_REACH);
+            MELEE_REACH,
+            target -> target != mob && target.isPickable() && target.isAlive() && !target.isSpectator());
 
     if (hit != null) {
       mob.doHurtTarget(serverLevel, hit.getEntity());
     }
+  }
+
+  private static void handleCreeperMarkTarget(ServerPlayer player, Creeper creeper) {
+    EntityHitResult hit =
+        raycastEntity(
+            creeper,
+            CREEPER_TARGET_REACH,
+            target ->
+                target != creeper
+                    && target instanceof LivingEntity living
+                    && living.isAlive()
+                    && target.isPickable()
+                    && creeper.canAttack(living));
+
+    if (hit != null && hit.getEntity() instanceof LivingEntity target) {
+      creeper.setTarget(target);
+      if (creeper.getTarget() == target) {
+        player.sendOverlayMessage(
+            Component.literal("Hostile target: ").append(target.getDisplayName()));
+      }
+    }
+  }
+
+  private static EntityHitResult raycastEntity(
+      Mob mob, double reach, Predicate<Entity> filter) {
+    Vec3 eyePos = mob.getEyePosition();
+    Vec3 lookVec = mob.getLookAngle();
+    Vec3 endPos = eyePos.add(lookVec.scale(reach));
+
+    HitResult blockHit =
+        mob.level()
+            .clip(
+                new ClipContext(
+                    eyePos, endPos, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mob));
+    double maxDistSqr = reach * reach;
+    if (blockHit.getType() != HitResult.Type.MISS) {
+      endPos = blockHit.getLocation();
+      maxDistSqr = eyePos.distanceToSqr(endPos);
+    }
+
+    AABB searchBox = mob.getBoundingBox().expandTowards(lookVec.scale(reach)).inflate(1.0);
+    return ProjectileUtil.getEntityHitResult(mob, eyePos, endPos, searchBox, filter, maxDistSqr);
   }
 
   public static void clearAll() {

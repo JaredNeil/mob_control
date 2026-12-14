@@ -22,6 +22,7 @@ public class MobControlClient implements ClientModInitializer {
                       var client = context.client();
                       Entity possessed = ClientPossessionState.getPossessedEntity(client);
                       if (possessed != null && client.player != null) {
+                        client.gameRenderer.clearSpectatedEntityPostEffect();
                         client.player.setYRot(possessed.getYRot());
                         client.player.setXRot(possessed.getXRot());
                         client.player.yRotO = possessed.getYRot();
